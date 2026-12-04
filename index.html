@@ -1253,6 +1253,17 @@
                 };
             }
 
+            // 12月1日 〜 3月31日（12/31・1/1〜1/3を除く）: リピーター献立を冬メニューに変更
+            if (month === 12 || month <= 3) {
+                return {
+                    ...NORMAL_PLANS,
+                    'リピーター献立': {
+                        courses: ['連泊吸物', '牛肉揚げ餅', '揚物', '連泊煮物', '連泊御飯', '甘味'],
+                        color: '#E67E22'
+                    }
+                };
+            }
+
             // それ以外（通常）
             return NORMAL_PLANS;
         }
@@ -2100,7 +2111,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
                 }
             }
             // 肉・メイン系: 未 → 待 → 調理開始(肉/焼) → 注 → 提 → 未
-            else if (['ステーキ', '煮物', 'すき焼き', '連泊ｽﾃｰｷ'].includes(courseName)) {
+            else if (['ステーキ', '煮物', 'すき焼き', '連泊ｽﾃｰｷ', '連泊煮物'].includes(courseName)) {
                 if (state.status === 'none') {
                     state.status = 'wait';
                     state.pressedTime = getCurrentTime();
