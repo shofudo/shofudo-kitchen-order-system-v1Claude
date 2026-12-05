@@ -172,6 +172,38 @@
             box-shadow: none;
         }
 
+        /* 音が出せない状態（画面に一度も触れていない等）の警告 */
+        .audio-blocked-banner {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            padding: 16px;
+            margin-bottom: 10px;
+            border-radius: 12px;
+            background: #c62828;
+            color: #fff;
+            text-align: center;
+            font-size: 22px;
+            font-weight: 800;
+            cursor: pointer;
+            animation: audio-blocked-blink 1.2s ease-in-out infinite;
+        }
+
+        .audio-blocked-banner .notification-sub {
+            font-size: 17px;
+            font-weight: 600;
+        }
+
+        .audio-blocked-banner.hidden {
+            display: none;
+        }
+
+        @keyframes audio-blocked-blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.75; }
+        }
+
         .notification-banner-text {
             display: flex;
             flex-direction: column;
@@ -775,6 +807,11 @@
     </div>
     -->
 
+    <div class="audio-blocked-banner hidden" id="audio-blocked-banner" role="alert">
+        <span class="notification-main">🔇 音が出ない状態です。画面をタップしてください</span>
+        <span class="notification-sub">आवाज बन्द छ। स्क्रिनमा एक पटक थिच्नुहोस्</span>
+    </div>
+
     <div class="notification-banner hidden" id="notification-banner">
         <div class="notification-banner-text">
             <div class="notification-banner-title" id="notification-banner-title">
@@ -880,8 +917,11 @@
         const NOTIFICATION_SOUND_PATH = './assets/notification-voice.mp3';
         const KASAIMORI_VOICE_PATH = './assets/kitchen-call-kasaimori.mp3';
         const MISTAKE_VOICE_PATH = './assets/kitchen-call-mistake.mp3';
-        const NOTIFICATION_SOUND_COOLDOWN_MS = 5000;
         const NOTIFICATION_REPEAT_INTERVAL_MS = 4000;
+        // 止めるボタンを押す直前（この時間以内）に届いた注文は、まだ誰も気づいていない可能性があるので止めない
+        const MUTE_GRACE_MS = 3000;
+        // audio.play() が返ってこないまま繰り返し通知が止まるのを防ぐ
+        const PLAY_TIMEOUT_MS = 3000;
 
         let previousOrderStatuses = {};
         let initialDataLoaded = false;
@@ -895,13 +935,19 @@
         // ブラウザを閉じても覚えているように localStorage を使います
         let checkedItems = JSON.parse(localStorage.getItem('kitchenCheckedItems')) || {};
         let notificationSettings = loadNotificationSettings();
-        let notificationMuted = !!notificationSettings.notificationMuted;
         let unacknowledgedOrders = JSON.parse(localStorage.getItem(UNACKNOWLEDGED_ORDERS_KEY)) || {};
+        // 旧仕様（全体で1つのミュート状態）からの移行: 以前ミュート中だった確認待ち注文はミュート済みとして扱う
+        if (notificationSettings.notificationMuted) {
+            Object.values(unacknowledgedOrders).forEach((order) => { order.soundMuted = true; });
+            localStorage.setItem(UNACKNOWLEDGED_ORDERS_KEY, JSON.stringify(unacknowledgedOrders));
+            saveNotificationSettings();
+        }
         let notificationRepeatTimer = null;
         let notificationAudio = null;
         let kasaimoriVoiceAudio = null;
         let mistakeVoiceAudio = null;
-        let lastNotificationSoundAt = 0;
+        let audioBlocked = false;
+        let audioUnlocking = false;
 
         const loadingTimeout = setTimeout(() => {
             if (!initialDataLoaded) {
@@ -921,8 +967,9 @@
         }
 
         function saveNotificationSettings() {
-            notificationSettings.notificationMuted = notificationMuted;
-            localStorage.setItem(NOTIFICATION_SETTINGS_KEY, JSON.stringify(notificationSettings));
+            localStorage.setItem(NOTIFICATION_SETTINGS_KEY, JSON.stringify({
+                soundMode: notificationSettings.soundMode
+            }));
         }
 
         function saveUnacknowledgedOrders() {
@@ -965,6 +1012,57 @@
 
         function hasPendingNotifications() {
             return Object.keys(unacknowledgedOrders).length > 0;
+        }
+
+        // 確認待ちのうち、まだ「止める」を押されていない（音を鳴らすべき）注文があるか
+        function hasRingingNotifications() {
+            return Object.values(unacknowledgedOrders).some((order) => !order.soundMuted);
+        }
+
+        function withTimeout(promise, ms) {
+            return Promise.race([
+                promise,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('play timeout')), ms))
+            ]);
+        }
+
+        function setAudioBlocked(blocked) {
+            audioBlocked = blocked;
+            const banner = document.getElementById('audio-blocked-banner');
+            if (banner) banner.classList.toggle('hidden', !blocked);
+        }
+
+        // Chrome はページ読み込み後に一度も画面に触れていないと音を出せない
+        function checkUserActivation() {
+            if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+                setAudioBlocked(true);
+            }
+        }
+
+        // 画面タップ時に音声を有効化する（無音で一度再生して許可を得る）
+        async function unlockAudio() {
+            if (audioContext && audioContext.state === 'suspended') {
+                audioContext.resume().catch(() => {});
+            }
+            if (!audioBlocked || audioUnlocking) return;
+            audioUnlocking = true;
+            const audio = getNotificationAudio();
+            try {
+                audio.muted = true;
+                await withTimeout(audio.play(), PLAY_TIMEOUT_MS);
+                audio.pause();
+                audio.currentTime = 0;
+                setAudioBlocked(false);
+                if (hasRingingNotifications()) {
+                    playNotificationSound();
+                    scheduleNotificationLoop();
+                }
+            } catch (error) {
+                console.warn('音声の有効化に失敗しました。', error);
+            } finally {
+                audio.muted = false;
+                audioUnlocking = false;
+            }
         }
 
         /* Legacy broken copy kept only for reference.
@@ -1032,7 +1130,7 @@
 
             banner.classList.remove('hidden');
 
-            if (notificationMuted) {
+            if (!hasRingingNotifications()) {
                 banner.classList.add('muted');
                 setNotificationCopy(title, `新規オーダー ${pendingCount}件を確認待ちです`, `${pendingCount} वटा नयाँ अर्डर पुष्टि हुन बाँकी छन्`);
                 setNotificationCopy(subtitle, '音は停止中です。新しい注文が入ると通知を再開します。', 'आवाज अहिले रोकिएको छ। नयाँ अर्डर आएपछि सूचना फेरि सुरु हुन्छ।');
@@ -1052,29 +1150,38 @@
 
         function scheduleNotificationLoop() {
             clearNotificationTimer();
-            if (notificationMuted || !hasPendingNotifications()) return;
+            if (!hasRingingNotifications()) return;
 
             notificationRepeatTimer = setTimeout(async () => {
-                if (notificationMuted || !hasPendingNotifications()) return;
+                if (!hasRingingNotifications()) return;
                 await playNotificationSound();
                 scheduleNotificationLoop();
             }, NOTIFICATION_REPEAT_INTERVAL_MS);
         }
 
         function startNotificationLoop() {
-            if (!hasPendingNotifications()) return;
-            notificationMuted = false;
-            saveNotificationSettings();
+            if (!hasRingingNotifications()) return;
             updateNotificationBanner();
             playNotificationSound();
             scheduleNotificationLoop();
         }
 
+        // 押した時点で鳴っていた注文だけを止める。
+        // 押す直前（MUTE_GRACE_MS 以内）に届いた注文は気づかれていない可能性があるので鳴らし続ける。
         window.muteNotifications = function() {
-            notificationMuted = true;
+            const now = Date.now();
+            Object.values(unacknowledgedOrders).forEach((order) => {
+                if (order.soundMuted) return;
+                if (order.receivedAt && now - order.receivedAt < MUTE_GRACE_MS) return;
+                order.soundMuted = true;
+            });
+            saveUnacknowledgedOrders();
             stopNotificationAudio();
-            clearNotificationTimer();
-            saveNotificationSettings();
+            if (hasRingingNotifications()) {
+                scheduleNotificationLoop();
+            } else {
+                clearNotificationTimer();
+            }
             updateNotificationBanner();
         };
 
@@ -1097,9 +1204,26 @@
             getKasaimoriVoiceAudio();
             getMistakeVoiceAudio();
             updateNotificationBanner();
+            checkUserActivation();
         });
         document.addEventListener('click', initAudioContext, { once: true });
         document.addEventListener('touchstart', initAudioContext, { once: true });
+        // タップのたびに、音が出せない状態なら有効化を試みる（click / touchend はユーザー操作として認められる）
+        document.addEventListener('click', unlockAudio);
+        document.addEventListener('touchend', unlockAudio);
+
+        // スリープ復帰・タブ切り替えから戻った時
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            checkUserActivation();
+            if (audioContext && audioContext.state === 'suspended') {
+                audioContext.resume().catch(() => {});
+            }
+            if (hasRingingNotifications()) {
+                playNotificationSound();
+                scheduleNotificationLoop();
+            }
+        });
 
         function testNotificationSound() {
             const btn = document.getElementById('sound-test-btn');
@@ -1109,7 +1233,7 @@
             initAudioContext();
             setTimeout(() => {
                 if (audioInitialized) {
-                    playNotificationSound({ force: true });
+                    playNotificationSound();
                     btn.classList.remove('testing');
                     btn.classList.add('success');
                     btn.innerHTML = '✅ 通知音が有効です';
@@ -1135,6 +1259,9 @@
                 return;
             }
             try {
+                if (audioContext.state === 'suspended') {
+                    audioContext.resume().catch(() => {});
+                }
                 const now = audioContext.currentTime;
                 const osc1 = audioContext.createOscillator();
                 const gain1 = audioContext.createGain();
@@ -1162,29 +1289,26 @@
             }
         }
 
-        async function playNotificationSound(options = {}) {
-            const { force = false } = options;
-            const now = Date.now();
-
-            if (!force && now - lastNotificationSoundAt < NOTIFICATION_SOUND_COOLDOWN_MS) {
-                return false;
-            }
-
+        // 新しい注文の音は前の音を待たずにすぐ鳴らす（以前の5秒クールダウンは廃止）
+        async function playNotificationSound() {
             if (notificationSettings.soundMode === 'voice') {
                 try {
                     const audio = getNotificationAudio();
+                    audio.muted = false;
                     audio.pause();
                     audio.currentTime = 0;
-                    await audio.play();
-                    lastNotificationSoundAt = now;
+                    await withTimeout(audio.play(), PLAY_TIMEOUT_MS);
+                    setAudioBlocked(false);
                     return true;
                 } catch (error) {
+                    if (error && error.name === 'NotAllowedError') {
+                        setAudioBlocked(true);
+                    }
                     console.warn('音声ファイルの再生に失敗したため、電子音に切り替えます。', error);
                 }
             }
 
             playFallbackNotificationSound();
-            lastNotificationSoundAt = now;
             return true;
         }
 
@@ -1339,7 +1463,9 @@
                             unacknowledgedOrders[displayKey] = {
                                 dishName: dishName,
                                 roomName: roomName,
-                                timestamp: courseData.orderTimestamp || Date.now()
+                                timestamp: courseData.orderTimestamp || Date.now(),
+                                receivedAt: Date.now(), // この端末で受信した時刻（止めるボタンの猶予判定用）
+                                soundMuted: false
                             };
                         }
                     }
@@ -1354,7 +1480,7 @@
             saveUnacknowledgedOrders();
             if (hasNewOrder) {
                 startNotificationLoop();
-            } else if (!hasPendingNotifications()) {
+            } else if (!hasRingingNotifications()) {
                 clearNotificationTimer();
             }
         }
@@ -1423,7 +1549,7 @@
             
             // 忘れずノート（localStorage）に保存
             localStorage.setItem('kitchenCheckedItems', JSON.stringify(checkedItems));
-            if (!hasPendingNotifications()) {
+            if (!hasRingingNotifications()) {
                 clearNotificationTimer();
             }
             updateNotificationBanner();
