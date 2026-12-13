@@ -2761,16 +2761,8 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
         import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
         import { getDatabase, ref, set, push, onValue } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
 
-        // Firebase設定
-        const firebaseConfig = {
-            apiKey: "AIzaSyAoyApbQzAlSYsM1MBDPZ68I5EaJ3M_yE8",
-            authDomain: "restaurant-order-system-8855a.firebaseapp.com",
-            databaseURL: "https://restaurant-order-system-8855a-default-rtdb.asia-southeast1.firebasedatabase.app",
-            projectId: "restaurant-order-system-8855a",
-            storageBucket: "restaurant-order-system-8855a.firebasestorage.app",
-            messagingSenderId: "695114713080",
-            appId: "1:695114713080:web:de13ca2e7e448e92fb380d"
-        };
+        // Firebase設定（firebase-config.js に集約）
+        import { firebaseConfig } from "./firebase-config.js";
 
         // Firebase初期化
         const app = initializeApp(firebaseConfig);

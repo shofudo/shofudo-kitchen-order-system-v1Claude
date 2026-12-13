@@ -840,6 +840,8 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
         import { getDatabase, ref, onValue, remove } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
+        // Firebase設定（firebase-config.js に集約）
+        import { firebaseConfig } from "./firebase-config.js";
 
         const COURSE_FURIGANA = {
             "吸物": "すいもの",
@@ -895,16 +897,6 @@
         };
 
         const ROOM_ORDER = ["やまぶき", "わすれな草", "しゃくなげ", "あんず", "なつめ"];
-
-        const firebaseConfig = {
-            apiKey: "AIzaSyAoyApbQzAlSYsM1MBDPZ68I5EaJ3M_yE8",
-            authDomain: "restaurant-order-system-8855a.firebaseapp.com",
-            databaseURL: "https://restaurant-order-system-8855a-default-rtdb.asia-southeast1.firebasedatabase.app",
-            projectId: "restaurant-order-system-8855a",
-            storageBucket: "restaurant-order-system-8855a.firebasestorage.app",
-            messagingSenderId: "695114713080",
-            appId: "1:695114713080:web:de13ca2e7e448e92fb380d"
-        };
 
         const app = initializeApp(firebaseConfig);
         const database = getDatabase(app);
