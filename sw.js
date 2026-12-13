@@ -1,7 +1,7 @@
 // Service Worker - キャッシュ管理
 // キャッシュバージョンを変更することで、全ての端末で最新版を強制的に取得
 
-const CACHE_VERSION = 'v2.6.0'; // 厨房に届かなかったときの表示と、単品注文の保留・再送を追加
+const CACHE_VERSION = 'v2.6.1'; // 移行モードで端末確認が終わらないときも今までどおり動くように修正
 const CACHE_NAME = `restaurant-order-system-${CACHE_VERSION}`;
 
 // キャッシュするファイルリスト

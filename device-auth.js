@@ -10,6 +10,7 @@
 // 移行モード（firebase-config.js の DEVICE_CHECK_STRICT = false）のときは、
 // 名簿の値が null（未登録）でも「未登録」と表示しつつ、今までどおりの処理を続ける。
 // ログインや名簿の確認そのものに失敗したときも、移行モードなら今までどおり続ける。
+// 確認が終わらずに待ち続ける場合も、移行モードなら5秒後に今までどおりの処理を始める。
 
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
 import { ref, onValue } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
@@ -17,6 +18,8 @@ import { DEVICE_CHECK_STRICT } from "./firebase-config.js";
 
 const NOTICE_ID = 'device-auth-notice';
 const UID_LABEL_ID = 'device-uid-label';
+// 移行モードで、確認が終わらなくても今までどおりの処理を始めるまでの時間
+const FALLBACK_START_MS = 5000;
 
 /**
  * 端末チェックを開始する。
@@ -39,6 +42,36 @@ export function startDeviceCheck(app, database, onReady) {
         }
     }
 
+    // 移行モードでは、ログインや名簿の確認が「失敗も成功もせずに待ち続ける」場合
+    // （通信が切れた状態で画面を開いたときなど）でも、一定時間で今までどおりの処理を始める
+    if (!DEVICE_CHECK_STRICT) {
+        setTimeout(() => {
+            if (ready) return;
+            console.warn('[端末認証] 確認が時間内に終わらなかったため、移行モードとして処理を始めます');
+            showNotice({
+                mode: 'soft',
+                reason: watchingUid ? 'check' : 'login',
+                uid: watchingUid || '',
+                code: '時間切れ'
+            });
+            proceed();
+        }, FALLBACK_START_MS);
+    }
+
+    // ログインの準備そのものでエラーが出た場合も、移行モードなら今までどおりの処理を始める
+    try {
+        startAuthAndCheck();
+    } catch (error) {
+        console.error('[端末認証] ログインの準備に失敗しました:', error);
+        if (DEVICE_CHECK_STRICT) {
+            showNotice({ mode: 'block', reason: 'login', code: error.code || error.message });
+        } else {
+            showNotice({ mode: 'soft', reason: 'login', code: error.code || error.message });
+            proceed();
+        }
+    }
+
+    function startAuthAndCheck() {
     const auth = getAuth(app);
 
     onAuthStateChanged(auth, (user) => {
@@ -86,6 +119,7 @@ export function startDeviceCheck(app, database, onReady) {
             }
         });
     });
+    } // startAuthAndCheck ここまで
 }
 
 // ---------- 画面表示 ----------

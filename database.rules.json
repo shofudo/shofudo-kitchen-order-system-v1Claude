@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "orders": {
+      ".read":  "auth != null && root.child('allowedDevices/' + auth.uid).val() === true",
+      ".write": "auth != null && root.child('allowedDevices/' + auth.uid).val() === true"
+    },
+    "singleOrders": {
+      ".read":  "auth != null && root.child('allowedDevices/' + auth.uid).val() === true",
+      ".write": "auth != null && root.child('allowedDevices/' + auth.uid).val() === true"
+    },
+    "kitchenVoiceAlert": {
+      ".read":  "auth != null && root.child('allowedDevices/' + auth.uid).val() === true",
+      ".write": "auth != null && root.child('allowedDevices/' + auth.uid).val() === true"
+    },
+    "allowedDevices": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
+    }
+  }
+}
