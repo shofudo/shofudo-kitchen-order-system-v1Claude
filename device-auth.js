@@ -94,12 +94,14 @@ export function startDeviceCheck(app, database, onReady) {
         // ログイン済み → 名簿を確認（同じ端末で二重に確認しない）
         if (watchingUid === user.uid) return;
         watchingUid = user.uid;
+        deviceStatus.uid = user.uid;
         setUidLabel(user.uid);
         console.log('[端末認証] この端末のID:', user.uid);
 
         // 名簿は「監視」する。管理者が名簿に追加した瞬間に、再読み込みなしで使えるようになる
         onValue(ref(database, `allowedDevices/${user.uid}`), (snapshot) => {
             const value = snapshot.val();
+            deviceStatus.registered = (value === true);
             if (value === true) {
                 hideNotice();
                 proceed();
@@ -120,6 +122,16 @@ export function startDeviceCheck(app, database, onReady) {
         });
     });
     } // startAuthAndCheck ここまで
+}
+
+// ---------- この端末の状態（画面側から問い合わせる用） ----------
+
+// uid：この端末のID（ログインできていなければ null）
+// registered：名簿に登録済みなら true、未登録なら false、確認できていなければ null
+const deviceStatus = { uid: null, registered: null };
+
+export function getDeviceStatus() {
+    return { uid: deviceStatus.uid, registered: deviceStatus.registered };
 }
 
 // ---------- 画面表示 ----------
@@ -232,7 +244,7 @@ function showNotice({ mode, reason, uid = '', code = '' }) {
     document.body.insertBefore(notice, document.body.firstChild);
 }
 
-function copyText(text) {
+export function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
         return navigator.clipboard.writeText(text).then(() => true).catch(() => fallbackCopy(text));
     }

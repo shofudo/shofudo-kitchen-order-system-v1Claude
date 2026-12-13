@@ -851,7 +851,7 @@
         // Firebase設定（firebase-config.js に集約）
         import { firebaseConfig } from "./firebase-config.js";
         // 端末認証（自動の匿名ログイン＋許可端末の名簿チェック）
-        import { startDeviceCheck } from "./device-auth.js";
+        import { startDeviceCheck, getDeviceStatus, copyText } from "./device-auth.js";
 
         const COURSE_FURIGANA = {
             "吸物": "すいもの",
@@ -1371,7 +1371,15 @@
 
         // 監視のエラー時の処理（orders / singleOrders / kitchenVoiceAlert 共通。中身は orders で使っていたものと同じ）
         function handleListenerError(error) {
+            // エラーの表示が、あとから「接続タイムアウト」の表示で上書きされないようにする
+            clearTimeout(loadingTimeout);
             if (error.code === 'PERMISSION_DENIED') {
+                // 名簿に登録済みと確認できていない場合は、登録漏れとして端末IDを表示する
+                // （Wi-Fiの不調と勘違いしないようにするため）
+                if (getDeviceStatus().registered !== true) {
+                    showUnregisteredError(getDeviceStatus().uid);
+                    return;
+                }
                 showError('権限エラー', 'Firebaseデータベースへのアクセス権限がありません。');
             } else if (error.code === 'NETWORK_ERROR') {
                 showError('ネットワークエラー', 'ネットワーク接続を確認してください。');
@@ -1832,6 +1840,34 @@
             toast.style.display = 'block';
             clearTimeout(serveErrorTimer);
             serveErrorTimer = setTimeout(() => { toast.style.display = 'none'; }, 6000);
+        }
+
+        // 名簿に未登録で読み取りを拒否されたときの表示（端末IDを大きく出す）
+        function showUnregisteredError(uid) {
+            const buttonStyle = 'margin-top: 20px; padding: 15px 30px; font-size: 18px; font-weight: bold; color: white; border: none; border-radius: 10px; cursor: pointer;';
+            const content = document.getElementById('content');
+            content.innerHTML = `
+                <div class="empty-state">
+                    <h2>⚠️ この端末は未登録です</h2>
+                    <p>管理者に端末IDを伝えてください</p>
+                    <div id="unregistered-uid" style="margin: 20px auto 0; max-width: 720px; padding: 14px; font-family: Menlo, Consolas, monospace; font-size: 28px; font-weight: bold; letter-spacing: 1px; word-break: break-all; background: #f5f5f5; color: #000; border: 2px dashed #999; border-radius: 8px; user-select: all; -webkit-user-select: all;"></div>
+                    <p style="margin-top: 15px; font-size: 18px;">登録が済んだら、再読み込みしてください</p>
+                    <button id="unregistered-copy-btn" style="${buttonStyle} background: #27ae60; margin-right: 10px;">📋 IDをコピー</button>
+                    <button onclick="location.reload()" style="${buttonStyle} background: #3498db;">🔄 再読み込み</button>
+                </div>
+            `;
+            document.getElementById('unregistered-uid').textContent = uid || '（端末IDを取得できませんでした。再読み込みしてください）';
+            const copyBtn = document.getElementById('unregistered-copy-btn');
+            if (!uid) {
+                copyBtn.style.display = 'none';
+                return;
+            }
+            copyBtn.addEventListener('click', () => {
+                copyText(uid).then((ok) => {
+                    copyBtn.textContent = ok ? '✓ コピーしました' : 'コピーできませんでした。IDを長押しして選択してください';
+                    setTimeout(() => { copyBtn.textContent = '📋 IDをコピー'; }, 2000);
+                });
+            });
         }
 
         function showError(title = '接続エラー', message = 'Firebaseへの接続に失敗しました') {

@@ -1,7 +1,7 @@
 // Service Worker - キャッシュ管理
 // キャッシュバージョンを変更することで、全ての端末で最新版を強制的に取得
 
-const CACHE_VERSION = 'v2.6.1'; // 移行モードで端末確認が終わらないときも今までどおり動くように修正
+const CACHE_VERSION = 'v2.6.2'; // 厨房：エラー時に接続タイムアウトで上書きしない／未登録端末に端末IDを表示
 const CACHE_NAME = `restaurant-order-system-${CACHE_VERSION}`;
 
 // キャッシュするファイルリスト
