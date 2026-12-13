@@ -837,11 +837,16 @@
         </div>
     </div>
 
+    <!-- この端末のID（端末登録用。device-auth.js が表示する） -->
+    <div id="device-uid-label" style="text-align: right; font-size: 11px; color: #484f58; margin-top: 12px; word-break: break-all; user-select: all; -webkit-user-select: all;"></div>
+
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
         import { getDatabase, ref, onValue, remove } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
         // Firebase設定（firebase-config.js に集約）
         import { firebaseConfig } from "./firebase-config.js";
+        // 端末認証（自動の匿名ログイン＋許可端末の名簿チェック）
+        import { startDeviceCheck } from "./device-auth.js";
 
         const COURSE_FURIGANA = {
             "吸物": "すいもの",
@@ -1304,6 +1309,10 @@
             return true;
         }
 
+        // Firebaseの監視（orders / singleOrders / kitchenVoiceAlert）
+        // 端末チェックを通過してから開始する（ファイル末尾近くの startDeviceCheck を参照）
+        // ※ 中身は変更していません（関数で囲っただけです）
+        function startRealtimeListeners() {
         onValue(ordersRef, (snapshot) => {
             const isInitialSnapshot = !hasProcessedInitialSnapshot;
             if (!initialDataLoaded) {
@@ -1361,6 +1370,10 @@
             localStorage.setItem(LAST_VOICE_ALERT_KEY, lastVoiceAlertId);
             showKitchenVoiceAlert(alertData);
         });
+        } // startRealtimeListeners ここまで
+
+        // 端末チェック → 通過したら監視を開始
+        startDeviceCheck(app, database, startRealtimeListeners);
 
         function showKitchenVoiceAlert(alertData) {
             const popup = document.getElementById('voice-alert-popup');

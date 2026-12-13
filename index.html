@@ -1086,6 +1086,9 @@
             </div>
 
             <button class="btn btn-primary" onclick="saveSettings()">保存して営業ページへ</button>
+
+            <!-- この端末のID（端末登録用。device-auth.js が表示する） -->
+            <div id="device-uid-label" style="text-align: right; font-size: 11px; color: #aaa; margin-top: 12px; word-break: break-all; user-select: all; -webkit-user-select: all;"></div>
         </div>
 
         <!-- 営業ページ -->
@@ -2763,17 +2766,22 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
 
         // Firebase設定（firebase-config.js に集約）
         import { firebaseConfig } from "./firebase-config.js";
+        // 端末認証（自動の匿名ログイン＋許可端末の名簿チェック）
+        import { startDeviceCheck } from "./device-auth.js";
 
         // Firebase初期化
         const app = initializeApp(firebaseConfig);
         const database = getDatabase(app);
 
-        // グローバルに公開
-        window.firebaseDB = database;
-        window.firebaseRef = ref;
-        window.firebaseSet = set;
-        window.firebasePush = push;
-        window.firebaseOnValue = onValue;
+        // 端末チェックを通過してから、グローバルに公開する
+        // （公開されるまでの間は、保存処理は今までどおり Firebase への送信をスキップする）
+        startDeviceCheck(app, database, () => {
+            window.firebaseDB = database;
+            window.firebaseRef = ref;
+            window.firebaseSet = set;
+            window.firebasePush = push;
+            window.firebaseOnValue = onValue;
+        });
     </script>
     
     <!-- Service Worker登録 -->

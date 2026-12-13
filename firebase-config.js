@@ -15,3 +15,10 @@ export const firebaseConfig = {
     messagingSenderId: "695114713080",
     appId: "1:695114713080:web:de13ca2e7e448e92fb380d"
 };
+
+// ===== 端末チェックの厳しさ =====
+// false（移行モード）：名簿に未登録でも「未登録」と表示しつつ、今までどおり動く
+// true            ：名簿に未登録なら「未登録端末」の画面を出して止める
+// ※ 最終的にはデータベースのルール側で未登録端末は拒否されるので、
+//    false のままでも安全上の問題はありません（表示を整えるための設定です）。
+export const DEVICE_CHECK_STRICT = false;

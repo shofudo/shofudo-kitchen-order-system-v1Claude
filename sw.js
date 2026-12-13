@@ -1,7 +1,7 @@
 // Service Worker - キャッシュ管理
 // キャッシュバージョンを変更することで、全ての端末で最新版を強制的に取得
 
-const CACHE_VERSION = 'v2.4.0'; // Firebase接続設定を firebase-config.js に分離
+const CACHE_VERSION = 'v2.5.0'; // 自動の匿名ログインと端末チェックを追加
 const CACHE_NAME = `restaurant-order-system-${CACHE_VERSION}`;
 
 // キャッシュするファイルリスト
@@ -12,6 +12,7 @@ const urlsToCache = [
     './manifest.json',
     './manifest-kitchen.json',
     './firebase-config.js',
+    './device-auth.js',
     './assets/notification-voice.mp3',
     './assets/kitchen-call-kasaimori.mp3',
     './assets/kitchen-call-mistake.mp3'
