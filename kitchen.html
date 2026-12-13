@@ -789,6 +789,11 @@
         </div>
     </div>
 
+    <!-- 通信が切れているときの帯（ふだんは非表示） -->
+    <div id="connection-banner" role="status" style="display: none; position: sticky; top: 0; z-index: 500; background: #455a64; color: #fff; padding: 10px 14px; border-radius: 8px; margin-bottom: 8px; text-align: center; font-weight: bold; font-size: 18px;">
+        📡 通信が切れています。新しい注文が届かない可能性があります
+    </div>
+
     <div class="header">
         <h1>🍳 キッチンディスプレイ</h1>
         <div class="last-update" id="last-update">接続中...</div>
@@ -1326,15 +1331,7 @@
             updateDisplay(orderData);
             updateLastUpdate();
             updateNotificationBanner();
-        }, (error) => {
-            if (error.code === 'PERMISSION_DENIED') {
-                showError('権限エラー', 'Firebaseデータベースへのアクセス権限がありません。');
-            } else if (error.code === 'NETWORK_ERROR') {
-                showError('ネットワークエラー', 'ネットワーク接続を確認してください。');
-            } else {
-                showError('接続エラー', `Firebaseへの接続に失敗しました。エラーコード: ${error.code || '不明'}`);
-            }
-        });
+        }, handleListenerError);
 
         onValue(singleOrdersRef, (snapshot) => {
             const data = snapshot.val();
@@ -1349,7 +1346,7 @@
             previousSingleOrderIds = currentIds;
             updateSingleOrdersDisplay(data);
             if (hasNew) playNotificationSound();
-        });
+        }, handleListenerError);
 
         onValue(kitchenVoiceAlertRef, (snapshot) => {
             const alertData = snapshot.val();
@@ -1369,11 +1366,37 @@
             lastVoiceAlertId = alertData.id;
             localStorage.setItem(LAST_VOICE_ALERT_KEY, lastVoiceAlertId);
             showKitchenVoiceAlert(alertData);
-        });
+        }, handleListenerError);
         } // startRealtimeListeners ここまで
+
+        // 監視のエラー時の処理（orders / singleOrders / kitchenVoiceAlert 共通。中身は orders で使っていたものと同じ）
+        function handleListenerError(error) {
+            if (error.code === 'PERMISSION_DENIED') {
+                showError('権限エラー', 'Firebaseデータベースへのアクセス権限がありません。');
+            } else if (error.code === 'NETWORK_ERROR') {
+                showError('ネットワークエラー', 'ネットワーク接続を確認してください。');
+            } else {
+                showError('接続エラー', `Firebaseへの接続に失敗しました。エラーコード: ${error.code || '不明'}`);
+            }
+        }
 
         // 端末チェック → 通過したら監視を開始
         startDeviceCheck(app, database, startRealtimeListeners);
+
+        // 通信状態の監視（切れている間は灰色の帯を出す）
+        // 起動直後は接続前のため一瞬「切れている」状態になるので、3秒続いたときだけ帯を出す
+        const DISCONNECT_GRACE_MS = 3000;
+        let disconnectTimer = null;
+        onValue(ref(database, '.info/connected'), (snapshot) => {
+            const banner = document.getElementById('connection-banner');
+            if (!banner) return;
+            clearTimeout(disconnectTimer);
+            if (snapshot.val() === true) {
+                banner.style.display = 'none';
+            } else {
+                disconnectTimer = setTimeout(() => { banner.style.display = 'block'; }, DISCONNECT_GRACE_MS);
+            }
+        });
 
         function showKitchenVoiceAlert(alertData) {
             const popup = document.getElementById('voice-alert-popup');
@@ -1788,8 +1811,28 @@
 
         window.serveSingleOrder = function(orderId) {
             const orderRef = ref(database, `singleOrders/${orderId}`);
-            remove(orderRef).catch(err => console.error('提供エラー:', err));
+            remove(orderRef).catch(err => {
+                console.error('提供エラー:', err);
+                showServeError();
+            });
         };
+
+        // 「提供」の消去に失敗したときの表示（画面下に数秒間出す）
+        let serveErrorTimer = null;
+        function showServeError() {
+            let toast = document.getElementById('serve-error-toast');
+            if (!toast) {
+                toast = document.createElement('div');
+                toast.id = 'serve-error-toast';
+                toast.setAttribute('role', 'alert');
+                toast.style.cssText = 'position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 9000; background: #d32f2f; color: #fff; padding: 14px 22px; border-radius: 10px; font-size: 18px; font-weight: bold; box-shadow: 0 4px 16px rgba(0,0,0,0.5); text-align: center; max-width: 90vw;';
+                toast.textContent = '⚠️ 提供済みにできませんでした。通信または端末登録を確認してください';
+                document.body.appendChild(toast);
+            }
+            toast.style.display = 'block';
+            clearTimeout(serveErrorTimer);
+            serveErrorTimer = setTimeout(() => { toast.style.display = 'none'; }, 6000);
+        }
 
         function showError(title = '接続エラー', message = 'Firebaseへの接続に失敗しました') {
             const content = document.getElementById('content');

@@ -1025,6 +1025,18 @@
 </head>
 <body>
     <div class="container">
+        <!-- 上部のお知らせ枠（ふだんは何も表示されない） -->
+        <div id="kitchen-status-bar" style="position: sticky; top: 0; z-index: 101;">
+            <!-- 通信が切れているときの帯（灰色） -->
+            <div id="connection-banner" role="status" style="display: none; background: #455a64; color: #fff; padding: 8px 12px; border-radius: 8px; margin-bottom: 5px; text-align: center; font-weight: bold; font-size: 15px;">
+                📡 通信が切れています。注文は復帰後に送られます
+            </div>
+            <!-- 厨房に届いていないときの赤い帯 -->
+            <div id="kitchen-send-banner" role="alert" style="display: none; background: #d32f2f; color: #fff; padding: 10px 12px; border-radius: 8px; margin-bottom: 5px; text-align: center; font-weight: bold; font-size: 15px; line-height: 1.5;">
+                ⚠️ 厨房に届いていません。通信または端末登録を確認してください
+                <div id="kitchen-send-banner-detail" style="font-size: 12px; font-weight: normal;"></div>
+            </div>
+        </div>
         <!-- タブボタン -->
         <div class="tab-buttons">
             <button class="tab-btn active" onclick="switchTab('index')">設定 (Index)</button>
@@ -1304,6 +1316,9 @@
             if (hasLegacyCourseMigration) {
                 saveOrderState();
             }
+
+            // 前回送れなかった単品注文が残っていれば、赤い帯で知らせる
+            updateKitchenSendBanner();
         }
 
 
@@ -1550,13 +1565,156 @@
             localStorage.setItem('orderState', JSON.stringify(orderState));
             
             // Firebaseに保存
+            const seq = ++ordersSaveSeq;
             if (window.firebaseDB && window.firebaseRef && window.firebaseSet) {
                 const ordersRef = window.firebaseRef(window.firebaseDB, 'orders');
-                window.firebaseSet(ordersRef, orderState).catch(error => {
-                    console.error('Firebase保存エラー:', error);
+                watchKitchenSend(window.firebaseSet(ordersRef, orderState), () => {
+                    // 最新の保存が届いたら赤い帯を消す
+                    if (seq === ordersSaveSeq) setKitchenSendError('orders', false);
+                }, (error) => {
+                    if (error !== 'timeout') console.error('Firebase保存エラー:', error);
+                    if (seq === ordersSaveSeq) setKitchenSendError('orders', true);
                 });
+            } else {
+                // 端末チェックが終わる前など、まだ送信できない状態。
+                // 部屋ごとの注文は古い内容で上書きする危険があるため、自動では送り直さない（赤い帯で知らせるだけ）
+                setKitchenSendError('orders', true);
             }
         }
+
+        // ===== 厨房への送信状況の表示（赤い帯） =====
+        // 送信が失敗したとき、または一定時間たっても届いたことが確認できないときに、画面上部に赤い帯を出す
+        const SEND_CONFIRM_TIMEOUT_MS = 10000;
+        const PENDING_SINGLE_ORDERS_KEY = 'pendingSingleOrders';
+        const kitchenSendErrors = { orders: false, voice: false };
+        let ordersSaveSeq = 0;
+        let voiceSendSeq = 0;
+        // 単品注文の保留箱（送れたことが確認できるまで端末内に残す）
+        let pendingSingleOrders = loadPendingSingleOrders();
+        const sendingSingleOrderKeys = new Set(); // 送信中
+        const slowSingleOrderKeys = new Set();    // 送信中だが、一定時間たっても届いたことが確認できない
+
+        // 送信の結果を見守る。失敗したとき、または一定時間たっても完了しないときに onNotDelivered を呼ぶ
+        // （通信が切れているとき、Firebaseは失敗とせずに待ち続けるため、時間で判断する）
+        function watchKitchenSend(promise, onDelivered, onNotDelivered) {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (!settled) onNotDelivered('timeout');
+            }, SEND_CONFIRM_TIMEOUT_MS);
+            promise.then(() => {
+                settled = true;
+                clearTimeout(timer);
+                onDelivered();
+            }, (error) => {
+                settled = true;
+                clearTimeout(timer);
+                onNotDelivered(error);
+            });
+        }
+
+        function setKitchenSendError(channel, hasError) {
+            kitchenSendErrors[channel] = hasError;
+            updateKitchenSendBanner();
+        }
+
+        function countUnsentSingleOrders() {
+            return pendingSingleOrders.filter(item =>
+                !sendingSingleOrderKeys.has(item.key) || slowSingleOrderKeys.has(item.key)
+            ).length;
+        }
+
+        function updateKitchenSendBanner() {
+            const banner = document.getElementById('kitchen-send-banner');
+            if (!banner) return;
+            const unsentSingles = countUnsentSingleOrders();
+            const show = kitchenSendErrors.orders || kitchenSendErrors.voice || unsentSingles > 0;
+            const detail = document.getElementById('kitchen-send-banner-detail');
+            detail.textContent = unsentSingles > 0
+                ? `未送信の単品注文が ${unsentSingles} 件、この端末に保存されています。帯が消えないときは、通信を確認して画面を開き直してください`
+                : '';
+            banner.style.display = show ? 'block' : 'none';
+            adjustTabsBelowStatusBar();
+        }
+
+        // 上部に固定されているタブボタンが帯に隠れないよう、帯の高さぶん下げる
+        function adjustTabsBelowStatusBar() {
+            const bar = document.getElementById('kitchen-status-bar');
+            const tabs = document.querySelector('.tab-buttons');
+            if (!bar || !tabs) return;
+            const height = bar.offsetHeight;
+            tabs.style.top = height > 0 ? `${height}px` : '';
+        }
+
+        // ===== 通信状態の表示（.info/connected の監視結果を受け取る） =====
+        // 起動直後は接続前のため一瞬「切れている」状態になるので、3秒続いたときだけ帯を出す
+        const DISCONNECT_GRACE_MS = 3000;
+        let disconnectTimer = null;
+        window.setFirebaseConnected = function(connected) {
+            const banner = document.getElementById('connection-banner');
+            if (!banner) return;
+            clearTimeout(disconnectTimer);
+            if (connected) {
+                banner.style.display = 'none';
+                adjustTabsBelowStatusBar();
+            } else {
+                disconnectTimer = setTimeout(() => {
+                    banner.style.display = 'block';
+                    adjustTabsBelowStatusBar();
+                }, DISCONNECT_GRACE_MS);
+            }
+        };
+
+        function loadPendingSingleOrders() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(PENDING_SINGLE_ORDERS_KEY));
+                return Array.isArray(saved) ? saved : [];
+            } catch (error) {
+                return [];
+            }
+        }
+
+        function savePendingSingleOrders() {
+            localStorage.setItem(PENDING_SINGLE_ORDERS_KEY, JSON.stringify(pendingSingleOrders));
+        }
+
+        // 保留箱の単品注文を1件送る。
+        // 送り先の番号（key）は注文を受け付けた時点で決めてあり、送り直しでも同じ番号に set() で書く
+        // （同じ注文が厨房に2件並ぶことを防ぐため）
+        function sendPendingSingleOrder(item) {
+            if (item.key && sendingSingleOrderKeys.has(item.key)) return;
+            if (!item.key) {
+                // 予備：受け付けた時点で番号を決められなかった場合（画面を開いた直後のごく短い間など）だけ、ここで決める
+                item.key = window.firebaseNewSingleOrderKey();
+                savePendingSingleOrders();
+            }
+            const key = item.key;
+            sendingSingleOrderKeys.add(key);
+            const itemRef = window.firebaseRef(window.firebaseDB, `singleOrders/${key}`);
+            watchKitchenSend(window.firebaseSet(itemRef, item.data), () => {
+                sendingSingleOrderKeys.delete(key);
+                slowSingleOrderKeys.delete(key);
+                pendingSingleOrders = pendingSingleOrders.filter(p => p.key !== key);
+                savePendingSingleOrders();
+                updateKitchenSendBanner();
+            }, (error) => {
+                if (error === 'timeout') {
+                    // まだ送信中（通信が戻れば Firebase が送る）。届いていないことだけ知らせる
+                    slowSingleOrderKeys.add(key);
+                } else {
+                    sendingSingleOrderKeys.delete(key);
+                    slowSingleOrderKeys.delete(key);
+                    console.error('単品オーダー送信エラー:', error);
+                    alert('送信に失敗しました');
+                }
+                updateKitchenSendBanner();
+            });
+        }
+
+        // 端末チェックを通過して送信できるようになったときに1回だけ呼ばれる：保留中の単品注文を送り直す
+        window.onKitchenConnectionReady = function() {
+            pendingSingleOrders.slice().forEach(sendPendingSingleOrder);
+            updateKitchenSendBanner();
+        };
 
         // 設定ページレンダリング
         function renderIndexPage() {
@@ -2345,6 +2503,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             };
             const message = messages[type];
             if (!message || !window.firebaseDB || !window.firebaseRef || !window.firebaseSet) {
+                if (message) setKitchenSendError('voice', true);
                 alert('キッチンへの送信準備ができていません。少し待ってから再度お試しください。');
                 return;
             }
@@ -2352,12 +2511,20 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             button.disabled = true;
             const originalText = button.textContent;
             const callRef = window.firebaseRef(window.firebaseDB, 'kitchenVoiceAlert');
-            window.firebaseSet(callRef, {
+            const sendPromise = window.firebaseSet(callRef, {
                 id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 type,
                 message,
                 timestamp: Date.now()
-            }).then(() => {
+            });
+            // 赤い帯の表示（ボタンの表示や音声の処理は今までどおり）
+            const seq = ++voiceSendSeq;
+            watchKitchenSend(sendPromise, () => {
+                if (seq === voiceSendSeq) setKitchenSendError('voice', false);
+            }, () => {
+                if (seq === voiceSendSeq) setKitchenSendError('voice', true);
+            });
+            sendPromise.then(() => {
                 button.textContent = '✓ キッチンへ送信しました';
                 button.classList.add('sent');
             }).catch(err => {
@@ -2414,13 +2581,18 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
                 servings: selectedServings,
                 timestamp: Date.now()
             };
-            if (window.firebaseDB && window.firebaseRef && window.firebasePush) {
-                const singleOrdersRef = window.firebaseRef(window.firebaseDB, 'singleOrders');
-                window.firebasePush(singleOrdersRef, orderData).catch(err => {
-                    console.error('単品オーダー送信エラー:', err);
-                    alert('送信に失敗しました');
-                });
+            // 受け付けた時点で送り先の番号を1つ決める（push() を値なしで呼び、番号だけ受け取る。この時点では何も送らない）
+            // 最初の送信も送り直しも、この番号に set() で書くので、同じ注文が二重に表示されない
+            const key = typeof window.firebaseNewSingleOrderKey === 'function' ? window.firebaseNewSingleOrderKey() : null;
+            // いったん端末内の保留箱に入れてから送る（送れたことが確認できたら保留箱から消す）
+            const item = { key, data: orderData };
+            pendingSingleOrders.push(item);
+            savePendingSingleOrders();
+            if (window.firebaseDB && window.firebaseRef && window.firebaseSet && window.firebasePush) {
+                sendPendingSingleOrder(item);
             }
+            // まだ送れない場合は保留したまま赤い帯を出す（準備が整ったときに1回だけ送り直す）
+            updateKitchenSendBanner();
             closeSingleOrderModal();
         }
 
@@ -2773,6 +2945,17 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
         const app = initializeApp(firebaseConfig);
         const database = getDatabase(app);
 
+        // 単品注文の番号を作る（push() を値なしで呼ぶと、データベースには何も書かずに番号だけ作れる）
+        // 番号を作るだけなので、端末チェックの前から使えるようにしておく
+        window.firebaseNewSingleOrderKey = () => push(ref(database, 'singleOrders')).key;
+
+        // 通信状態の監視（切れている間は灰色の帯を出す）
+        onValue(ref(database, '.info/connected'), (snapshot) => {
+            if (typeof window.setFirebaseConnected === 'function') {
+                window.setFirebaseConnected(snapshot.val() === true);
+            }
+        });
+
         // 端末チェックを通過してから、グローバルに公開する
         // （公開されるまでの間は、保存処理は今までどおり Firebase への送信をスキップする）
         startDeviceCheck(app, database, () => {
@@ -2781,6 +2964,10 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             window.firebaseSet = set;
             window.firebasePush = push;
             window.firebaseOnValue = onValue;
+            // 保留中の単品注文を1回だけ送り直す（部屋ごとの注文は自動では送り直さない）
+            if (typeof window.onKitchenConnectionReady === 'function') {
+                window.onKitchenConnectionReady();
+            }
         });
     </script>
     
