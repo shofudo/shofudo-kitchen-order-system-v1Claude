@@ -1,7 +1,7 @@
 // Service Worker - キャッシュ管理
 // キャッシュバージョンを変更することで、全ての端末で最新版を強制的に取得
 
-const CACHE_VERSION = 'v2.6.3'; // 冬の連泊献立（12〜3月）を追加
+const CACHE_VERSION = 'v2.7.0'; // 大晦日・三が日の献立を更新、日付が変わったら自動で切り替え
 const CACHE_NAME = `restaurant-order-system-${CACHE_VERSION}`;
 
 // キャッシュするファイルリスト

@@ -1201,28 +1201,38 @@
             /* ---------------------------------- */
         };
 
+        // 特別日（大晦日・三が日）のプランについて
+        // ・label: 画面に出すプラン名（保存されるプラン名は「スタンダード」のまま）
+        // ・meatCourses: その献立でだけ「肉・メイン系」（焼き加減あり）として扱う料理
+        // ・香物・止椀は「ご飯」と一緒に出すのでボタンにしない
+
         // 2. 大晦日 (12/31) のプラン
-        // ※「ご飯・鮎ソバ」はボタンを分けました
+        const OMISOKA_COURSES = ['吸物替り', '強肴', '蒸物', '揚物', '焼物', 'ご飯', '甘味'];
         const OMISOKA_PLANS = {
             'スタンダード': { // 12/31は大晦日献立のみ
-                courses: [ '吸物', '強肴', '蒸物', '揚物', '鮎ソバ', 'ご飯', '甘味'],
+                label: '大晦日献立',
+                courses: OMISOKA_COURSES,
+                meatCourses: ['焼物'], // とちぎ和牛フィレ塩焼き
                 color: '#37474F' // 厳かな濃いグレー
             },
             // 念のため連泊も同じにしておく
             '連泊': { 
-                courses: [ '吸物', '強肴', '蒸物', '揚物', '鮎ソバ', 'ご飯', '甘味'],
+                courses: OMISOKA_COURSES,
+                meatCourses: ['焼物'],
                 color: '#37474F'
             }
         };
 
-        // 3. 正月 (1/1-1/3) のプラン
+        // 3. 三が日 (1/1-1/3) のプラン
         const SHOGATSU_PLANS = {
-            'スタンダード': { // これが正月献立
-                courses: ['吸物', '果菜盛', '焼物', '合肴', '煮物', 'ご飯', '甘味'],
+            'スタンダード': { // これが三が日献立
+                label: '三が日献立',
+                courses: ['吸物', '果菜盛り', '焼物', '揚物', '煮物', 'ご飯', '甘味'],
                 color: '#b71c1c' // 正月らしい赤
             },
             '連泊': { // 正月の連泊は12/31と同じメニュー
-                courses: [ '吸物', '強肴', '蒸物', '揚物', '鮎ソバ', 'ご飯', '甘味'],
+                courses: OMISOKA_COURSES,
+                meatCourses: ['焼物'],
                 color: '#004D40' // 区別しやすい濃い緑
             }
         };
@@ -1287,7 +1297,48 @@
             return NORMAL_PLANS;
         }
 
-        const PLANS = getCurrentPlans();
+        let PLANS = getCurrentPlans();
+
+        // 部屋のプランを取り出す
+        // 特別日に無いプラン（和牛懐石など）の部屋は、その日だけ「スタンダード」（＝特別日の献立）として扱う。
+        // room.plan は書き換えないので、特別日が終われば元のプランに戻る
+        function getRoomPlanName(room) {
+            return PLANS[room.plan] ? room.plan : 'スタンダード';
+        }
+
+        function getRoomPlan(room) {
+            return PLANS[getRoomPlanName(room)];
+        }
+
+        function getPlanLabel(planName) {
+            return PLANS[planName].label || planName;
+        }
+
+        // 今日の献立にある料理が orderState に無ければ作る（無いままだとボタンを押しても反応しない）
+        // ※ 端末内だけの変更。古い内容で厨房を上書きしないよう、ここでは Firebase に送らない
+        function ensureOrderStateForPlans() {
+            const allRooms = [...settings.rooms.filter(r => r.enabled), ...settings.customRooms.filter(r => r.enabled)];
+            const isMissing = allRooms.some(room => {
+                const roomState = orderState[room.name];
+                return !roomState || !roomState.courses || getRoomPlan(room).courses.some(c => !roomState.courses[c]);
+            });
+            if (!isMissing) return;
+            initOrderState(true);
+            localStorage.setItem('orderState', JSON.stringify(orderState));
+        }
+
+        // 画面を開いたまま日付が変わったとき、その日の献立に切り替える
+        function refreshPlansForToday() {
+            const newPlans = getCurrentPlans();
+            if (JSON.stringify(newPlans) === JSON.stringify(PLANS)) return;
+            // 選択画面を開いている間は待つ（次の確認で切り替わる）
+            if (document.getElementById('modal').classList.contains('active')) return;
+            PLANS = newPlans;
+            courseHistory = {};
+            ensureOrderStateForPlans();
+            renderIndexPage();
+            renderOrderPage();
+        }
 
         let settings = {
             rooms: [],
@@ -1313,8 +1364,15 @@
         // 初期化
         function init() {
             loadSettings();
+            ensureOrderStateForPlans();
             renderIndexPage();
             renderOrderPage();
+
+            // 日付が変わったら献立を切り替える（1分ごと＋スリープから戻ったとき）
+            setInterval(refreshPlansForToday, 60 * 1000);
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) refreshPlansForToday();
+            });
 
             // 旧データ（リピーター献立の「焼物」）が残っている場合は、起動時に自動で「蒸物」へ移行して同期
             if (hasLegacyCourseMigration) {
@@ -1339,6 +1397,8 @@
         // 旧表記「焼物」→ 新表記「蒸物」への移行（リピーター献立のみ）
         function migrateRepeaterLegacyCourse() {
             let migrated = false;
+            // 特別日はリピーター献立が無く、「焼物」は特別日の正しい料理なので移行しない
+            if (!PLANS['リピーター献立']) return migrated;
             const allRooms = [
                 ...(settings.rooms || []),
                 ...(settings.customRooms || [])
@@ -1494,7 +1554,7 @@
             allRooms.forEach(room => {
                 // バックアップからこの部屋のデータを探す
                 const oldRoomData = oldState[room.name];
-                const courses = PLANS[room.plan].courses;
+                const courses = getRoomPlan(room).courses;
 
                 orderState[room.name] = {
                     // スピード設定は引き継ぐ（なければ'N'）
@@ -1760,7 +1820,7 @@
                     <td>
                         <select onchange="${isCustomRoom ? `updateCustomRoomPlan(${settings.customRooms.indexOf(room)}, this.value)` : `updateRoomPlan(${actualIndex}, this.value)`}">
                             ${Object.keys(PLANS).map(p => 
-                                `<option value="${p}" ${room.plan === p ? 'selected' : ''}>${p}</option>`
+                                `<option value="${p}" ${getRoomPlanName(room) === p ? 'selected' : ''}>${getPlanLabel(p)}</option>`
                             ).join('')}
                         </select>
                     </td>
@@ -1896,7 +1956,7 @@
                                 settings.customRooms[parseInt(roomId.split('-')[1])] :
                                 settings.rooms[parseInt(roomId)];  // 文字列を数値に変換してインデックスとして使用
                             if (!room) return '';
-                            const courses = PLANS[room.plan].courses;
+                            const courses = getRoomPlan(room).courses;
                             const currentPos = dish.positions[roomId] || courses[0];
                             return `
                                 <div style="margin: 8px 0;">
@@ -1951,7 +2011,7 @@
                     const room = roomId.toString().startsWith('custom-') ? 
                         settings.customRooms[parseInt(roomId.split('-')[1])] :
                         settings.rooms[parseInt(roomId)];  // 文字列を数値に変換してインデックスとして使用
-                    const courses = PLANS[room.plan].courses;
+                    const courses = getRoomPlan(room).courses;
                     dish.positions[roomId] = courses[0];
                 }
             } else {
@@ -2014,10 +2074,10 @@
             div.className = 'room-card';
             
             // プランの色を取得して適用
-            const planColor = PLANS[room.plan].color;
+            const planColor = getRoomPlan(room).color;
             div.style.borderLeft = `6px solid ${planColor}`;
 
-            const baseCourses = PLANS[room.plan].courses;
+            const baseCourses = getRoomPlan(room).courses;
             const roomState = orderState[room.name] || { eatingSpeed: 'N', courses: {} };
 
             // 追加料理を含めたコース一覧を作成
@@ -2032,7 +2092,9 @@
             baseCourses.forEach((course, index) => {
                 // この料理の前に追加する料理を探す
                 const additionalForThisCourse = settings.additionalDishes.filter(dish => {
-                    return dish.rooms.includes(roomIndex) && dish.positions[roomIndex] === course;
+                    // 挿入位置の料理が今日の献立に無いときは先頭に出す（追加料理が画面から消えないように）
+                    const position = baseCourses.includes(dish.positions[roomIndex]) ? dish.positions[roomIndex] : baseCourses[0];
+                    return dish.rooms.includes(roomIndex) && position === course;
                 });
                 
                 // 追加料理があれば先に追加
@@ -2062,7 +2124,7 @@
                         <div class="room-name">${room.name}</div>
                         <div class="room-people">${room.people}</div>
                     </div>
-                    <div class="room-plan" style="background-color: ${planColor}20; border: 1px solid ${planColor};">${room.plan}</div>
+                    <div class="room-plan" style="background-color: ${planColor}20; border: 1px solid ${planColor};">${getPlanLabel(getRoomPlanName(room))}</div>
                     <div class="speed-memo-row">
                         <div class="eating-speed ${speedClass}" onclick="showEatingSpeedModal('${room.name}')">
                             ${roomState.eatingSpeed}
@@ -2276,7 +2338,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
                 }
             }
             // 肉・メイン系: 未 → 待 → 調理開始(肉/焼) → 注 → 提 → 未
-            else if (['ステーキ', '煮物', 'すき焼き', '連泊ｽﾃｰｷ', '連泊煮物'].includes(courseName)) {
+            else if (['ステーキ', '煮物', 'すき焼き', '連泊ｽﾃｰｷ', '連泊煮物'].includes(courseName) || (getRoomPlan(room).meatCourses || []).includes(courseName)) {
                 if (state.status === 'none') {
                     state.status = 'wait';
                     state.pressedTime = getCurrentTime();
@@ -2386,7 +2448,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             const title = document.getElementById('modal-title');
             const body = document.getElementById('modal-body');
 
-            const room = settings.rooms.find(r => r.name === roomName);
+            const room = settings.rooms.find(r => r.name === roomName) || settings.customRooms.find(r => r.name === roomName);
             title.textContent = '焼き加減を選択';
             
             const options = ['なし', ...Array.from({length: room.people}, (_, i) => i + 1)];
@@ -2789,7 +2851,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             const body = document.getElementById('modal-body');
             
             const room = isCustom ? settings.customRooms[roomIndex] : settings.rooms[roomIndex];
-            const courses = PLANS[room.plan].courses;
+            const courses = getRoomPlan(room).courses;
             
             title.textContent = `${room.name} - 詳細設定`; // タイトルを少し汎用的にしました
             
@@ -2817,7 +2879,7 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
 
         function saveAllergies(roomIndex, isCustom) {
             const room = isCustom ? settings.customRooms[roomIndex] : settings.rooms[roomIndex];
-            const courses = PLANS[room.plan].courses;
+            const courses = getRoomPlan(room).courses;
             
             // カスタム名を保存する箱を用意
             if (!room.customCourseNames) room.customCourseNames = {};
