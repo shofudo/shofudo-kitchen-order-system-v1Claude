@@ -12,9 +12,10 @@
 // ログインや名簿の確認そのものに失敗したときも、移行モードなら今までどおり続ける。
 // 確認が終わらずに待ち続ける場合も、移行モードなら5秒後に今までどおりの処理を始める。
 
-import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
-import { ref, onValue } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
+import { getAuth, signInAnonymously, onAuthStateChanged, onIdTokenChanged } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
+import { ref, onValue, get } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
 import { DEVICE_CHECK_STRICT } from "./firebase-config.js";
+import { addLog } from "./device-log.js";
 
 const NOTICE_ID = 'device-auth-notice';
 const UID_LABEL_ID = 'device-uid-label';
@@ -74,12 +75,23 @@ export function startDeviceCheck(app, database, onReady) {
     function startAuthAndCheck() {
     const auth = getAuth(app);
 
+    // 受信が止まったときの復旧（refreshLogin）で使えるようにしておく
+    session.auth = auth;
+    session.database = database;
+    session.watchRegistration = watchRegistration;
+
+    // ログイン情報が新しくなった時刻を記録する（鍵そのものは記録しない）
+    onIdTokenChanged(auth, (user) => {
+        addLog(user ? 'ログイン情報が更新された' : 'ログインしていない状態');
+    });
+
     onAuthStateChanged(auth, (user) => {
         // 未ログイン → 自動で匿名ログイン（1回だけ試す）
         if (!user) {
             if (signInRequested) return;
             signInRequested = true;
             signInAnonymously(auth).catch((error) => {
+                addLog(`ログインに失敗した（${error.code || '不明'}）`);
                 console.error('[端末認証] 匿名ログインに失敗しました:', error);
                 if (DEVICE_CHECK_STRICT) {
                     showNotice({ mode: 'block', reason: 'login', code: error.code });
@@ -98,8 +110,14 @@ export function startDeviceCheck(app, database, onReady) {
         setUidLabel(user.uid);
         console.log('[端末認証] この端末のID:', user.uid);
 
-        // 名簿は「監視」する。管理者が名簿に追加した瞬間に、再読み込みなしで使えるようになる
+        watchRegistration(user);
+    });
+
+    // 名簿は「監視」する。管理者が名簿に追加した瞬間に、再読み込みなしで使えるようになる
+    function watchRegistration(user) {
+        session.registrationWatched = true;
         onValue(ref(database, `allowedDevices/${user.uid}`), (snapshot) => {
+            if (watchingUid !== user.uid) return; // 端末IDが変わったあとの、古いIDの結果は使わない
             const value = snapshot.val();
             deviceStatus.registered = (value === true);
             if (value === true) {
@@ -112,6 +130,9 @@ export function startDeviceCheck(app, database, onReady) {
                 showNotice({ mode: 'block', reason: 'unregistered', uid: user.uid });
             }
         }, (error) => {
+            if (watchingUid !== user.uid) return;
+            session.registrationWatched = false;
+            addLog(`名簿の確認が止まった（${error.code || '不明'}）`);
             console.error('[端末認証] 名簿の確認に失敗しました:', error);
             if (DEVICE_CHECK_STRICT) {
                 showNotice({ mode: 'block', reason: 'check', uid: user.uid, code: error.code });
@@ -120,7 +141,7 @@ export function startDeviceCheck(app, database, onReady) {
                 proceed();
             }
         });
-    });
+    }
     } // startAuthAndCheck ここまで
 }
 
@@ -132,6 +153,178 @@ const deviceStatus = { uid: null, registered: null };
 
 export function getDeviceStatus() {
     return { uid: deviceStatus.uid, registered: deviceStatus.registered };
+}
+
+// ---------- 受信が止まったときの復旧 ----------
+
+// startDeviceCheck で用意したものを、復旧のときに使う
+const session = { auth: null, database: null, watchRegistration: null, registrationWatched: false };
+
+// 復旧を試すまでの待ち時間（1回目・2回目・3回目）
+const RECOVERY_DELAYS_MS = [2000, 10000, 30000];
+const RECOVERY_TIMEOUT_MS = 10000;
+// 復旧してからこの時間が過ぎていれば、次に止まったときはまた1回目から数える
+const RECOVERY_STABLE_MS = 60000;
+// 新しいログイン情報がデータベースとの通信に反映されるのを待つ時間
+const TOKEN_SETTLE_MS = 500;
+
+function withTimeout(promise, ms) {
+    let timer;
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: '時間切れ' })), ms);
+        })
+    ]).finally(() => clearTimeout(timer));
+}
+
+// ログイン情報を強制的に更新し、この端末が名簿に登録済みかを確かめ直す
+// 戻り値：登録済みなら true、未登録なら false。確かめられなければ例外
+async function refreshLogin() {
+    const user = session.auth && session.auth.currentUser;
+    if (!user) throw Object.assign(new Error('not signed in'), { code: 'ログイン前' });
+
+    await withTimeout(user.getIdToken(true), RECOVERY_TIMEOUT_MS);
+    await new Promise((resolve) => setTimeout(resolve, TOKEN_SETTLE_MS));
+
+    const snapshot = await withTimeout(
+        get(ref(session.database, `allowedDevices/${user.uid}`)), RECOVERY_TIMEOUT_MS);
+    deviceStatus.registered = (snapshot.val() === true);
+    // 名簿の監視も同じ理由で止まっていれば、再開する（動いているなら何もしない）
+    if (!session.registrationWatched) session.watchRegistration(user);
+    return deviceStatus.registered;
+}
+
+/**
+ * 権限エラーで止まっても自動で復旧する受信のまとまりを作る（ホール・厨房の共通部品）。
+ *
+ * ・止まった受信だけを再開する。動いている受信には触らないので、同じ受信が二重になることはない
+ * ・間隔をあけて3回まで試し、だめなら onGiveUp(error) を呼ぶ
+ *
+ * @param {object} options
+ * @param {Function} options.onGiveUp            復旧できなかったとき
+ * @param {Function} [options.onRecoveringChange] 復旧中になった（true）／終わった（false）とき
+ */
+export function createReceiver({ onGiveUp, onRecoveringChange = () => {} }) {
+    const listeners = new Map(); // 名前 → { target, onData, state: 'stopped' | 'waiting' | 'active' }
+    let attempts = 0;
+    let timer = null;
+    let running = false;
+    let recovering = false;
+    let gaveUp = false;
+    let recoveredAt = -Infinity;
+    let lastError = null;
+
+    const stoppedNames = () => [...listeners.keys()].filter((name) => listeners.get(name).state === 'stopped');
+
+    function setRecovering(value) {
+        if (recovering === value) return;
+        recovering = value;
+        onRecoveringChange(value);
+    }
+
+    function start(name) {
+        const listener = listeners.get(name);
+        if (listener.state !== 'stopped') return; // 二重に登録しない
+        listener.state = 'waiting';
+        onValue(listener.target, (snapshot) => {
+            if (listener.state !== 'active') {
+                listener.state = 'active';
+                finishIfRecovered();
+            }
+            listener.onData(snapshot);
+        }, (error) => {
+            // エラーになった受信は Firebase 側で登録が消えている
+            listener.state = 'stopped';
+            addLog(`受信エラー：${name}（${error.code || '不明'}）`);
+            console.error(`[受信] ${name} が止まりました:`, error);
+            handleError(error);
+        });
+    }
+
+    function finishIfRecovered() {
+        if (!recovering || [...listeners.values()].some((l) => l.state !== 'active')) return;
+        recoveredAt = performance.now();
+        addLog('受信が復旧した');
+        setRecovering(false);
+    }
+
+    function giveUp(error) {
+        if (gaveUp) return;
+        gaveUp = true;
+        clearTimeout(timer);
+        timer = null;
+        addLog('受信を復旧できなかった');
+        setRecovering(false);
+        onGiveUp(error);
+    }
+
+    function handleError(error) {
+        lastError = error;
+        if (gaveUp) return;
+        // 権限以外のエラーと、名簿に未登録の端末は、今までどおりすぐにエラーを表示する
+        if (error.code !== 'PERMISSION_DENIED' || deviceStatus.registered === false) {
+            giveUp(error);
+            return;
+        }
+        schedule();
+    }
+
+    function schedule() {
+        if (gaveUp || running || timer !== null) return;
+        if (!recovering && performance.now() - recoveredAt > RECOVERY_STABLE_MS) attempts = 0;
+        if (attempts >= RECOVERY_DELAYS_MS.length) {
+            giveUp(lastError);
+            return;
+        }
+        setRecovering(true);
+        timer = setTimeout(run, RECOVERY_DELAYS_MS[attempts]);
+    }
+
+    async function run() {
+        timer = null;
+        // ネットが切れている間は試しても無駄なので、回数に数えずに待つ
+        if (navigator.onLine === false) {
+            timer = setTimeout(run, RECOVERY_DELAYS_MS[0]);
+            return;
+        }
+        running = true;
+        attempts++;
+        addLog(`受信の復旧を試す（${attempts}回目）`);
+        let registered = null;
+        try {
+            registered = await refreshLogin();
+        } catch (error) {
+            addLog(`ログイン情報を更新できなかった（${error.code || '不明'}）`);
+            console.warn('[受信] ログイン情報を更新できませんでした:', error);
+        }
+        running = false;
+        if (registered === false) {
+            giveUp(lastError);
+        } else if (registered === true) {
+            stoppedNames().forEach(start);
+        } else {
+            schedule();
+        }
+    }
+
+    return {
+        /** 受信を1つ追加して始める */
+        add(name, target, onData) {
+            if (listeners.has(name)) return;
+            listeners.set(name, { target, onData, state: 'stopped' });
+            start(name);
+        },
+        /** 止まっている受信があるか */
+        hasStopped: () => stoppedNames().length > 0,
+        /** 復旧をあきらめたあとで、もう一度だけ最初からやり直す */
+        retry() {
+            if (!gaveUp || stoppedNames().length === 0) return;
+            gaveUp = false;
+            attempts = 0;
+            schedule();
+        }
+    };
 }
 
 // ---------- 画面表示 ----------

@@ -1,7 +1,7 @@
 // Service Worker - キャッシュ管理
 // キャッシュバージョンを変更することで、全ての端末で最新版を強制的に取得
 
-const CACHE_VERSION = 'v2.7.1'; // 営業ページを10部屋1画面に収まるよう調整
+const CACHE_VERSION = 'v2.7.2'; // 厨房の受信が止まったときの自動つなぎ直しと、ホールへのお知らせ
 const CACHE_NAME = `restaurant-order-system-${CACHE_VERSION}`;
 
 // キャッシュするファイルリスト
@@ -12,7 +12,8 @@ const urlsToCache = [
     './manifest.json',
     './manifest-kitchen.json',
     './firebase-config.js',
-    './device-auth.js',
+    './device-auth.js?v=2.7.2', // index.html・kitchen.html の読み込みと同じ書き方にそろえる
+    './device-log.js',
     './assets/notification-voice.mp3',
     './assets/kitchen-call-kasaimori.mp3',
     './assets/kitchen-call-mistake.mp3'

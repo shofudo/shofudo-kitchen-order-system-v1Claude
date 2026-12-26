@@ -12,6 +12,10 @@
       ".read":  "auth != null && root.child('allowedDevices/' + auth.uid).val() === true",
       ".write": "auth != null && root.child('allowedDevices/' + auth.uid).val() === true"
     },
+    "kitchenHeartbeat": {
+      ".read":  "auth != null && root.child('allowedDevices/' + auth.uid).val() === true",
+      ".write": "auth != null && root.child('allowedDevices/' + auth.uid).val() === true"
+    },
     "allowedDevices": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid"

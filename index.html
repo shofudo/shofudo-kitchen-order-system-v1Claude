@@ -1068,6 +1068,10 @@
                 ⚠️ 厨房に届いていません。通信または端末登録を確認してください
                 <div id="kitchen-send-banner-detail" style="font-size: 12px; font-weight: normal;"></div>
             </div>
+            <!-- 厨房の画面が止まっているときの帯 -->
+            <div id="kitchen-stopped-banner" role="alert" style="display: none; background: #d32f2f; color: #fff; padding: 10px 12px; border-radius: 8px; margin-bottom: 5px; text-align: center; font-weight: bold; font-size: 15px; line-height: 1.5;">
+                ⚠️ 厨房の画面が受信できていません。口頭で伝えてください
+            </div>
         </div>
         <!-- タブボタン -->
         <div class="tab-buttons">
@@ -1132,7 +1136,7 @@
             <button class="btn btn-primary" onclick="saveSettings()">保存して営業ページへ</button>
 
             <!-- この端末のID（端末登録用。device-auth.js が表示する） -->
-            <div id="device-uid-label" style="text-align: right; font-size: 11px; color: #aaa; margin-top: 12px; word-break: break-all; user-select: all; -webkit-user-select: all;"></div>
+            <div id="device-uid-label" style="text-align: right; font-size: 11px; color: #aaa; margin-top: 12px; word-break: break-all; user-select: all; -webkit-user-select: all;">端末ID: 確認中</div>
         </div>
 
         <!-- 営業ページ -->
@@ -1408,7 +1412,7 @@
 
             // 旧データ（リピーター献立の「焼物」）が残っている場合は、起動時に自動で「蒸物」へ移行して同期
             if (hasLegacyCourseMigration) {
-                saveOrderState();
+                saveOrderState(false);
             }
 
             // 前回送れなかった単品注文が残っていれば、赤い帯で知らせる
@@ -1656,8 +1660,12 @@
             });
         }
 
+        // 送信の準備が終わる前にスタッフが操作したか（この画面を開いている間だけ覚える。保存はしない）
+        let staffActedBeforeReady = false;
+
         // Order状態保存
-        function saveOrderState() {
+        // byStaff：スタッフの操作による保存なら true（画面を開いただけの自動処理では false を渡す）
+        function saveOrderState(byStaff = true) {
             localStorage.setItem('orderState', JSON.stringify(orderState));
             
             // Firebaseに保存
@@ -1672,8 +1680,10 @@
                     if (seq === ordersSaveSeq) setKitchenSendError('orders', true);
                 });
             } else {
-                // 端末チェックが終わる前など、まだ送信できない状態。
-                // 部屋ごとの注文は古い内容で上書きする危険があるため、自動では送り直さない（赤い帯で知らせるだけ）
+                // 端末チェックが終わる前など、まだ送信できない状態。赤い帯で知らせる。
+                // スタッフが操作した場合だけ、準備ができたときに最新の状態を1回送る（onKitchenConnectionReady）。
+                // 画面を開いただけのときは、古い内容で上書きする危険があるため送らない
+                if (byStaff) staffActedBeforeReady = true;
                 setKitchenSendError('orders', true);
             }
         }
@@ -1806,8 +1816,13 @@
             });
         }
 
-        // 端末チェックを通過して送信できるようになったときに1回だけ呼ばれる：保留中の単品注文を送り直す
+        // 端末チェックを通過して送信できるようになったときに1回だけ呼ばれる：
+        // 準備中にスタッフが操作した部屋の注文と、保留中の単品注文を送る
         window.onKitchenConnectionReady = function() {
+            if (staffActedBeforeReady) {
+                staffActedBeforeReady = false;
+                saveOrderState();
+            }
             pendingSingleOrders.slice().forEach(sendPendingSingleOrder);
             updateKitchenSendBanner();
         };
@@ -3037,7 +3052,12 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
         // Firebase設定（firebase-config.js に集約）
         import { firebaseConfig } from "./firebase-config.js";
         // 端末認証（自動の匿名ログイン＋許可端末の名簿チェック）
-        import { startDeviceCheck } from "./device-auth.js";
+        // ※ ?v= は、更新の直後に端末に残った古い部品と混ざって画面が動かなくなるのを防ぐため
+        import { startDeviceCheck, createReceiver } from "./device-auth.js?v=2.7.2";
+        // 通信の記録（設定ページの一番下の「端末ID」を押すと見られる）
+        import { startDeviceLog, addLog, logConnection } from "./device-log.js";
+
+        startDeviceLog('ホール');
 
         // Firebase初期化
         const app = initializeApp(firebaseConfig);
@@ -3047,11 +3067,82 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
         // 番号を作るだけなので、端末チェックの前から使えるようにしておく
         window.firebaseNewSingleOrderKey = () => push(ref(database, 'singleOrders')).key;
 
+        // ===== 厨房の画面が受信できているかの見守り =====
+        // 厨房は15秒ごとに kitchenHeartbeat を書き換える。45秒変化がなければ帯を出す。
+        // 書かれている時刻は比べない（端末ごとに時計がずれているため）。この端末で変化を受け取ってからの時間だけで判断する
+        const KITCHEN_SILENT_MS = 45000;
+        const CLOCK_GAP_MS = 5000;
+        let hallConnected = false;
+        let heartbeatWatching = false;  // 監視できているか（権限エラーなどで見られない間は、止まったと決めつけない）
+        let lastHeartbeat;              // 最後に受け取った値
+        let lastHeartbeatAt = 0;        // 最後に変化を受け取った時（この端末の経過時間）
+        let kitchenStopped = false;
+        let lastTickAt = performance.now();
+
+        const heartbeatReceiver = createReceiver({
+            onGiveUp: () => { heartbeatWatching = false; },
+            onRecoveringChange: (recovering) => { if (recovering) heartbeatWatching = false; }
+        });
+
+        function onKitchenHeartbeat(snapshot) {
+            const value = snapshot.val();
+            const isFirst = !heartbeatWatching;
+            // 見始めた直後の値は「変化」ではないが、そこから45秒は待つ
+            if (isFirst) lastHeartbeatAt = performance.now();
+            heartbeatWatching = true;
+            if (lastHeartbeat !== undefined && value !== lastHeartbeat) {
+                lastHeartbeatAt = performance.now();
+                setKitchenStopped(false);
+            }
+            lastHeartbeat = value;
+            updateKitchenStoppedBanner();
+        }
+
+        function setHallConnected(connected) {
+            // つながり直した直後は、切れていた時間を数えない
+            if (connected && !hallConnected) lastHeartbeatAt = performance.now();
+            hallConnected = connected;
+            updateKitchenStoppedBanner();
+        }
+
+        function setKitchenStopped(stopped) {
+            if (kitchenStopped === stopped) return;
+            kitchenStopped = stopped;
+            addLog(stopped ? '厨房の受信確認が45秒届いていない' : '厨房の受信確認が戻った');
+        }
+
+        function updateKitchenStoppedBanner() {
+            const banner = document.getElementById('kitchen-stopped-banner');
+            const display = kitchenStopped && hallConnected && heartbeatWatching ? 'block' : 'none';
+            if (banner.style.display === display) return;
+            banner.style.display = display;
+            window.adjustTabsBelowStatusBar();
+        }
+
+        setInterval(() => {
+            const now = performance.now();
+            // この端末がスリープなどで止まっていた時間は数えない
+            if (now - lastTickAt > CLOCK_GAP_MS) lastHeartbeatAt = now;
+            lastTickAt = now;
+            if (hallConnected && heartbeatWatching && now - lastHeartbeatAt >= KITCHEN_SILENT_MS) {
+                setKitchenStopped(true);
+            }
+            updateKitchenStoppedBanner();
+        }, 1000);
+
+        // 見守りの受信が止まったままのときは、画面の再表示やネットの復帰をきっかけにやり直す
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') heartbeatReceiver.retry();
+        });
+        window.addEventListener('online', () => heartbeatReceiver.retry());
+
         // 通信状態の監視（切れている間は灰色の帯を出す）
         onValue(ref(database, '.info/connected'), (snapshot) => {
             if (typeof window.setFirebaseConnected === 'function') {
                 window.setFirebaseConnected(snapshot.val() === true);
             }
+            logConnection(snapshot.val() === true);
+            setHallConnected(snapshot.val() === true);
         });
 
         // 端末チェックを通過してから、グローバルに公開する
@@ -3062,7 +3153,8 @@ if (['果菜盛り', 'しゃぶしゃぶ', '果菜盛', '鯛の細造り'].inclu
             window.firebaseSet = set;
             window.firebasePush = push;
             window.firebaseOnValue = onValue;
-            // 保留中の単品注文を1回だけ送り直す（部屋ごとの注文は自動では送り直さない）
+            heartbeatReceiver.add('厨房の受信確認', ref(database, 'kitchenHeartbeat'), onKitchenHeartbeat);
+            // 準備中に操作された部屋の注文と、保留中の単品注文を1回だけ送る
             if (typeof window.onKitchenConnectionReady === 'function') {
                 window.onKitchenConnectionReady();
             }
