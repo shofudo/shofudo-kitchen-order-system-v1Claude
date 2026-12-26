@@ -1242,7 +1242,8 @@
             }
         });
 
-        function testNotificationSound() {
+        // ボタンの onclick から呼べるように window に付ける
+        window.testNotificationSound = function() {
             const btn = document.getElementById('sound-test-btn');
             btn.innerHTML = '🔊 テスト中...';
             btn.classList.add('testing');
@@ -1265,7 +1266,7 @@
                     alert('通知音の初期化に失敗しました。もう一度お試しください。');
                 }
             }, 300);
-        }
+        };
 
         function playFallbackNotificationSound() {
             if (!audioContext || !audioInitialized) {
